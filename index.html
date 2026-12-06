@@ -81,6 +81,12 @@
   #plan .item.selected .item-body { stroke: var(--accent); stroke-width: 3px; }
   #plan .item.selected.problem .item-body { stroke: var(--bad); stroke-width: 3px; stroke-dasharray: 6 3; }
   #plan .blocked .arc, #plan .blocked .leaf { stroke: var(--bad); stroke-width: 2.5px; }
+  #plan .item.in-combo .item-body { stroke: var(--accent); stroke-width: 2.5px; stroke-dasharray: 5 3; }
+  #plan .item.linking { cursor: copy; }
+  #plan .arc.shut { stroke-dasharray: 4 4; opacity: .7; }
+  #plan .dhit { fill: none; stroke: transparent; stroke-width: 14px; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: pointer; }
+  #plan.measuring .dhit { cursor: crosshair; }
+  #plan .closed .leaf { stroke-width: 3px; }
   #selBar { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); width: min(520px, calc(100vw - 20px)); display: none;
             background: rgba(255,255,255,.97); border-radius: 8px; box-shadow: 0 1px 6px rgba(0,0,0,.22); padding: 8px 12px; font-size: 13px; }
   #selBar .bad, #panel li.bad { font-weight: 600; }
@@ -151,6 +157,7 @@
     <button id="roofBtn">Roof</button>
     <button id="labelBtn" class="on">Labels</button>
     <button id="furnBtn" class="on">Furniture</button>
+    <button id="doorsBtn">Close doors</button>
     <button id="estBtn" class="est">Estimated</button>
   </div>
   <div class="grp">
@@ -326,6 +333,15 @@ const walkEye = num(WK.eyeHeight ?? 1.7, 'walk.eyeHeight'), walkR = num(WK.radiu
 const maxStep = num(WK.maxStep ?? 0.25, 'walk.maxStep'), walkSpeed = num(WK.speed ?? 1.4, 'walk.speed');
 const solids = [], supports = [];
 
+// Doors can be opened and closed in the page. house.js `closed: true` sets how a door starts;
+// changes made here are kept in this browser as { id: true (closed) / false (open) }.
+const DOORS_KEY = 'fettyPlace.doors.v1';
+let doorChanges = {};
+try { doorChanges = JSON.parse(localStorage.getItem(DOORS_KEY) || '{}') || {}; } catch { doorChanges = {}; }
+const saveDoors = () => { try { localStorage.setItem(DOORS_KEY, JSON.stringify(doorChanges)); } catch { /* storage unavailable */ } };
+const doorOps = [];        // every door that has leaves
+const doorLeafMeshes = []; // 3D leaves, for clicking
+
 const walls = {};
 for (const w of H.walls) {
   const lv = L[w.level];
@@ -441,18 +457,56 @@ function buildDoor(w, g, op) {
 
   op.leafGeom = doorLeaves(w, op); // shared with the plan view
   if (!op.leafGeom) return;
-  const theta = THREE.MathUtils.degToRad(D.doorOpenDeg);
-  const h = op.z1 - op.z0 - f;
+  op.wall = w;
+  op.leafH = op.z1 - op.z0 - f;
+  op.closedDefault = op.closed === true;
+  op.closed = op.id in doorChanges ? !!doorChanges[op.id] : op.closedDefault;
+  op.leafMeshes = [];
   const leafMat = op.exterior ? MAT.extDoor : MAT.door;
   for (const { P, leafW, dirAt } of op.leafGeom) {
-    const v = dirAt(theta);
-    const leaf = addMesh(g, new THREE.BoxGeometry(leafW, DSP.leafThickness, h), leafMat,
-      new THREE.Vector3(P[0] + v[0] * leafW / 2, P[1] + v[1] * leafW / 2, op.z0 + h / 2), op.est, true);
-    leaf.rotation.z = Math.atan2(v[1], v[0]);
+    const leaf = addMesh(g, new THREE.BoxGeometry(leafW, DSP.leafThickness, op.leafH), leafMat, null, op.est, true);
+    leaf.userData.door = op;
+    op.leafMeshes.push(leaf);
+    doorLeafMeshes.push(leaf);
     // Swing arc on the floor
     const pts = [];
     for (let i = 0; i <= 24; i++) { const q = dirAt((Math.PI / 2) * i / 24); pts.push(new THREE.Vector3(P[0] + q[0] * leafW, P[1] + q[1] * leafW, op.z0 + 0.01)); }
     g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), arcMat));
+  }
+  doorOps.push(op);
+  placeDoor(op);
+}
+
+// Open or close a door everywhere: 3D, plan, walking. Remembered in this browser.
+function setDoor(op, closed) {
+  if (!op) return;
+  op.closed = closed;
+  if (closed === op.closedDefault) delete doorChanges[op.id]; else doorChanges[op.id] = closed;
+  saveDoors();
+  placeDoor(op);
+  if (op.planEl) drawPlanDoor(op);
+  updateDoorsBtn();
+}
+const toggleDoor = op => op && setDoor(op, !op.closed);
+function updateDoorsBtn() {
+  const btn = document.getElementById('doorsBtn');
+  if (btn) btn.textContent = doorOps.some(o => !o.closed) ? 'Close doors' : 'Open doors';
+}
+
+// Turn a door's leaves to open (doorOpenDeg) or closed, and block the doorway for walking when closed
+function placeDoor(op) {
+  const phi = op.closed ? 0 : THREE.MathUtils.degToRad(D.doorOpenDeg);
+  op.leafGeom.forEach(({ P, leafW, dirAt }, i) => {
+    const v = dirAt(phi), leaf = op.leafMeshes[i];
+    leaf.position.set(P[0] + v[0] * leafW / 2, P[1] + v[1] * leafW / 2, op.z0 + op.leafH / 2);
+    leaf.rotation.z = Math.atan2(v[1], v[0]);
+  });
+  const k = solids.findIndex(s => s.door === op.id);
+  if (k >= 0) solids.splice(k, 1);
+  if (op.closed) {
+    const w = op.wall;
+    solids.push(w.alongX ? { x0: op.a0, x1: op.a1, y0: w.C0, y1: w.C1, z0: op.z0, z1: op.z1, door: op.id }
+                         : { x0: w.C0, x1: w.C1, y0: op.a0, y1: op.a1, z0: op.z0, z1: op.z1, door: op.id });
   }
 }
 
@@ -556,6 +610,13 @@ added = added.filter(a => a && typeof a.id === 'string' && /^[A-Za-z_]\w*$/.test
   Array.isArray(a.size) && a.size.length === 3 && a.size.every(v => typeof v === 'number' && v > 0) &&
   typeof a.left === 'number' && typeof a.rear === 'number');
 const saveAdded = () => { try { localStorage.setItem(ADDED_KEY, JSON.stringify(added)); } catch { /* storage unavailable */ } };
+// Furniture combos: pieces linked so they move and rotate together. house.js items can have
+// combo: "name"; links made in the page are kept in this browser as { id: name, or null = unlinked }.
+const COMBOS_KEY = 'fettyPlace.combos.v1';
+let comboChanges = {};
+try { comboChanges = JSON.parse(localStorage.getItem(COMBOS_KEY) || '{}') || {}; } catch { comboChanges = {}; }
+const saveCombos = () => { try { localStorage.setItem(COMBOS_KEY, JSON.stringify(comboChanges)); } catch { /* storage unavailable */ } };
+
 // house.js furniture deleted in this browser (ids). Still worked out, just not shown, so anything
 // placed against it stays where it is.
 const REMOVED_KEY = 'fettyPlace.removed.v1';
@@ -623,6 +684,9 @@ function computeItems() {
     const item = { ...it, facing, cat, lv, w, d, h, x0, x1: x0 + fx, y0, y1: y0 + fy, zb, z0: lv.z + zb, z1: lv.z + zb + h,
                    est: hasEst(it), moved: !!mv && !isAdded, added: !!isAdded, draggable: cat === 'furniture' && it.type !== 'paint' };
     item.parts = itemParts(item);
+    const baseCombo = typeof it.combo === 'string' && it.combo ? it.combo : null;
+    item.combo = item.draggable ? (Object.hasOwn(comboChanges, it.id) ? comboChanges[it.id] : baseCombo) : null;
+    item.comboChanged = item.draggable && !isAdded && item.combo !== baseCombo;
     Object.assign(env, {
       [`${it.id}.left`]: item.x0, [`${it.id}.right`]: item.x1, [`${it.id}.rear`]: item.y0, [`${it.id}.front`]: item.y1,
       [`${it.id}.midX`]: (item.x0 + item.x1) / 2, [`${it.id}.midY`]: (item.y0 + item.y1) / 2,
@@ -943,12 +1007,19 @@ function dimLine(g, x0, y0, x1, y1, label, side) {
 // on a desk or worktop draw on top. Items in a warning get a red outline.
 const planLayers = {};
 let selectedId = null;
+let linkMode = null; // while linking pieces into a combo: { combo, level, anchor, msg }
 function drawPlanItems(k) {
   const { furnG, furnLabelsG } = planLayers[k];
   furnG.replaceChildren(); furnLabelsG.replaceChildren();
   const problem = new Set(furnWarnings.flatMap(w => w.ids));
+  // Pieces in the same combo as the selected one (or the combo being linked) are outlined too
+  const sel = selectedId && items.find(i => i.id === selectedId);
+  const comboNow = linkMode ? linkMode.combo : sel && sel.combo;
+  const comboLevel = linkMode ? linkMode.level : sel && sel.level;
   for (const it of items.filter(i => i.level === k).sort((a, b) => a.zb - b.zb)) {
-    const cls = ['item', it.est ? 'est-item' : '', it.draggable ? 'drag' : '', problem.has(it.id) ? 'problem' : '', it.id === selectedId ? 'selected' : ''];
+    const inSelCombo = comboNow && it.combo === comboNow && it.level === comboLevel && it.id !== selectedId;
+    const cls = ['item', it.est ? 'est-item' : '', it.draggable ? 'drag' : '', problem.has(it.id) ? 'problem' : '', it.id === selectedId ? 'selected' : '',
+                 inSelCombo ? 'in-combo' : '', linkMode ? 'linking' : ''];
     const ig = sv('g', { class: cls.join(' ').trim(), 'data-item': it.id }, furnG);
     const cmS = v => (v * 100).toFixed(0);
     sv('title', {}, ig, `${it.name}: ${cmS(it.w)} wide x ${cmS(it.d)} deep x ${cmS(it.h)} high (cm)` +
@@ -996,6 +1067,23 @@ function drawPlanItems(k) {
   // Doors whose swing is blocked
   const blocked = new Set(furnWarnings.filter(w => w.door).map(w => w.door));
   for (const w of Object.values(walls)) if (w.level === k) for (const op of w.openings) if (op.planEl) op.planEl.classList.toggle('blocked', blocked.has(op.id));
+}
+
+// A door on the plan: leaf drawn fully open (or across the doorway when closed) and its swing arc
+// (dashed when closed). A wide invisible line over both makes it easy to click or tap.
+function drawPlanDoor(op) {
+  const og = op.planEl;
+  og.querySelectorAll('.dr').forEach(el => el.remove());
+  const at = (P, v, r) => `${((P[0] + v[0] * r) * S).toFixed(1)} ${((P[1] + v[1] * r) * S).toFixed(1)}`;
+  for (const { P, leafW, dirAt } of op.leafGeom) {
+    const o = dirAt(op.closed ? 0 : Math.PI / 2);
+    sv('line', { x1: P[0] * S, y1: P[1] * S, x2: (P[0] + o[0] * leafW) * S, y2: (P[1] + o[1] * leafW) * S, class: 'leaf dr' }, og);
+    let d = '';
+    for (let i = 0; i <= 24; i++) d += (i ? 'L' : 'M') + at(P, dirAt((Math.PI / 2) * i / 24), leafW);
+    sv('path', { d, class: 'arc dr' + (op.closed ? ' shut' : '') }, og);
+    sv('path', { d: `M${at(P, [0, 0], 0)} L${at(P, o, leafW)} ` + d, class: 'dhit dr' }, og);
+  }
+  og.classList.toggle('closed', !!op.closed);
 }
 
 function drawPlanLevel(k, g) {
@@ -1052,7 +1140,7 @@ function drawPlanLevel(k, g) {
     for (const op of [...w.openings].sort((p, q) => p.a0 - q.a0)) {
       if (op.a0 > cur) rect(cur, op.a0, wcls, wallsG);
       cur = Math.max(cur, op.a1);
-      const og = sv('g', { class: op.est ? 'est-op' : '' }, opsG);
+      const og = sv('g', { class: op.est ? 'est-op' : '', 'data-door': op.id }, opsG);
       op.planEl = og;
       sv('title', {}, og, `${op.id}: ${m2(op.width)} wide` + (op.type === 'window' ? `, sill ${m2(op.z0 - w.lv.z)}` : '') + (op.est ? ' (estimated)' : ''));
       if (op.type === 'window') {
@@ -1063,16 +1151,7 @@ function drawPlanLevel(k, g) {
       } else if (op.type === 'door' && op.leafGeom) {
         // Open door gaps are drawn as a thin threshold so the wall line still reads
         rect(op.a0, op.a1, 'gap', og);
-        for (const { P, leafW, dirAt } of op.leafGeom) {
-          const o = dirAt(Math.PI / 2);
-          sv('line', { x1: P[0] * S, y1: P[1] * S, x2: (P[0] + o[0] * leafW) * S, y2: (P[1] + o[1] * leafW) * S, class: 'leaf' }, og);
-          let d = '';
-          for (let i = 0; i <= 24; i++) {
-            const q = dirAt((Math.PI / 2) * i / 24);
-            d += (i ? 'L' : 'M') + ((P[0] + q[0] * leafW) * S).toFixed(1) + ' ' + ((P[1] + q[1] * leafW) * S).toFixed(1);
-          }
-          sv('path', { d, class: 'arc' }, og);
-        }
+        drawPlanDoor(op);
       }
     }
     if (w.A1 > cur) rect(cur, w.A1, wcls, wallsG);
@@ -1146,7 +1225,8 @@ svg.addEventListener('pointerdown', e => {
   if (!measure.on && startItemDrag(e)) return; // while measuring, furniture stays put
   try { svg.setPointerCapture(e.pointerId); } catch { /* keep working without capture */ }
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  tapStart = ptrs.size === 1 ? { x: e.clientX, y: e.clientY, onItem: !!e.target.closest('.item') } : null;
+  const doorEl = e.target.classList.contains('dhit') ? e.target.closest('[data-door]') : null;
+  tapStart = ptrs.size === 1 ? { x: e.clientX, y: e.clientY, onItem: !!e.target.closest('.item'), door: doorEl ? doorEl.dataset.door : null } : null;
   svg.classList.add('dragging');
 });
 svg.addEventListener('pointermove', e => {
@@ -1165,7 +1245,8 @@ const endPtr = e => {
   // A tap (no panning) places a measuring point, or on empty floor clears the selection
   if (tapStart && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 4) {
     if (measure.on) { const k = planLevelAt(e); if (k) addMeasurePoint(planMeasurePoint(e, k)); }
-    else if (!tapStart.onItem) selectItem(null);
+    else if (tapStart.door) toggleDoor(doorOps.find(o => o.id === tapStart.door));
+    else if (!tapStart.onItem && !linkMode) selectItem(null);
   }
   tapStart = null;
   ptrs.delete(e.pointerId); if (!ptrs.size) svg.classList.remove('dragging');
@@ -1186,24 +1267,34 @@ const planPoint = (e, k) => { const p = toPlan(e.clientX, e.clientY); return { x
 // Items placed relative to `it` (monitors on the desk, drawers against it) move with it
 const followsItem = (o, it) => { const def = itemDefs.find(d => d.it.id === o.id); return !!def && JSON.stringify(def.it).includes(it.id + '.'); };
 
+// The pieces that move with `it`: its combo on the same floor, or just itself
+function comboMembers(it) {
+  if (!it || !it.combo) return it ? [it] : [];
+  const ms = items.filter(o => o.combo === it.combo && o.level === it.level && o.draggable);
+  return ms.length ? ms : [it];
+}
+
 function startItemDrag(e) {
   const el = e.target.closest('.item');
   if (!el || ptrs.size) return false;
   const it = itemById(el.dataset.item);
   if (!it) return false;
+  if (linkMode) { linkClick(it); return true; } // linking: a click adds or removes the piece
   selectItem(it.id);
   if (!it.draggable) return false; // fixtures are fixed: select them, but let the drag pan the plan
   const p = planPoint(e, it.level);
-  drag = { id: e.pointerId, itemId: it.id, level: it.level, gx: p.x - it.x0, gy: p.y - it.y0, sx: e.clientX, sy: e.clientY, moved: false };
+  const group = comboMembers(it).map(m => ({ id: m.id, x0: m.x0, y0: m.y0, facing: m.facing }));
+  drag = { id: e.pointerId, itemId: it.id, level: it.level, gx: p.x - it.x0, gy: p.y - it.y0, sx: e.clientX, sy: e.clientY, moved: false,
+           x0: it.x0, y0: it.y0, group };
   try { svg.setPointerCapture(e.pointerId); } catch { /* keep working without capture */ }
   return true;
 }
 
-function snapItem(it, x0, y0, tol) {
+function snapItem(it, x0, y0, tol, skip = new Set()) {
   const fx = it.x1 - it.x0, fy = it.y1 - it.y0, xs = [], ys = [];
   for (const rm of roomChecks) if (rm.level === it.level) for (const rc of rm.rects) { xs.push(rc.x0, rc.x1); ys.push(rc.y0, rc.y1); }
   for (const o of items) {
-    if (o.level !== it.level || o.id === it.id || o.type === 'paint' || followsItem(o, it)) continue;
+    if (o.level !== it.level || o.id === it.id || o.type === 'paint' || skip.has(o.id) || followsItem(o, it)) continue;
     xs.push(o.x0, o.x1); ys.push(o.y0, o.y1);
   }
   const snap1 = (v0, span, lines) => {
@@ -1219,8 +1310,10 @@ function moveItemDrag(e) {
   drag.moved = true;
   const it = itemById(drag.itemId), p = planPoint(e, drag.level);
   let x0 = p.x - drag.gx, y0 = p.y - drag.gy;
-  if (!e.altKey) [x0, y0] = snapItem(it, x0, y0, SNAP_PX / (svg.getScreenCTM().a * S));
-  moves[it.id] = { x0: r3(x0), y0: r3(y0), facing: it.facing };
+  // Snap the piece being dragged (not to its own combo); the rest of the combo moves by the same amount
+  if (!e.altKey) [x0, y0] = snapItem(it, x0, y0, SNAP_PX / (svg.getScreenCTM().a * S), new Set(drag.group.map(m => m.id)));
+  const dx = x0 - drag.x0, dy = y0 - drag.y0;
+  for (const m of drag.group) moves[m.id] = { x0: r3(m.x0 + dx), y0: r3(m.y0 + dy), facing: m.facing };
   relayout(false);
 }
 
@@ -1232,22 +1325,78 @@ function endItemDrag() {
 }
 
 const CLOCKWISE = { right: 'front', front: 'left', left: 'rear', rear: 'right' }; // as seen on the plan
+// Turn a piece (or its whole combo) 90 degrees clockwise on the plan, around the middle of the
+// combo, so the pieces keep their places relative to each other.
 function rotateItem(id) {
   const it = itemById(id);
   if (!it || !it.draggable) return;
-  const cx = (it.x0 + it.x1) / 2, cy = (it.y0 + it.y1) / 2, fx = it.y1 - it.y0, fy = it.x1 - it.x0;
-  moves[id] = { x0: r3(cx - fx / 2), y0: r3(cy - fy / 2), facing: CLOCKWISE[it.facing] };
+  const ms = comboMembers(it);
+  const gcx = (Math.min(...ms.map(m => m.x0)) + Math.max(...ms.map(m => m.x1))) / 2;
+  const gcy = (Math.min(...ms.map(m => m.y0)) + Math.max(...ms.map(m => m.y1))) / 2;
+  for (const m of ms) {
+    const cx = (m.x0 + m.x1) / 2, cy = (m.y0 + m.y1) / 2, fx = m.y1 - m.y0, fy = m.x1 - m.x0;
+    const ncx = gcx - (cy - gcy), ncy = gcy + (cx - gcx); // clockwise with y pointing down the plan
+    moves[m.id] = { x0: r3(ncx - fx / 2), y0: r3(ncy - fy / 2), facing: CLOCKWISE[m.facing] };
+  }
   saveMoves(); relayout(true);
 }
 function nudgeItem(id, dx, dy) {
   const it = itemById(id);
   if (!it || !it.draggable) return;
-  moves[id] = { x0: r3(it.x0 + dx), y0: r3(it.y0 + dy), facing: it.facing };
+  for (const m of comboMembers(it)) moves[m.id] = { x0: r3(m.x0 + dx), y0: r3(m.y0 + dy), facing: m.facing };
   saveMoves(); relayout(true);
 }
-function resetItem(id) { delete moves[id]; saveMoves(); relayout(true); }
+function resetItem(id) { for (const m of comboMembers(itemById(id))) delete moves[m.id]; saveMoves(); relayout(true); }
+
+// Linking pieces into a combo: Link starts it, then each click on a piece adds it (or takes a
+// member out again) until Done.
+function setCombo(id, name) {
+  const def = itemDefs.find(d => d.it.id === id);
+  const base = def && !def.isAdded && typeof def.it.combo === 'string' && def.it.combo ? def.it.combo : null;
+  if (name === base) delete comboChanges[id]; else comboChanges[id] = name;
+  saveCombos();
+}
+function startLink(id) {
+  const it = itemById(id);
+  if (!it || !it.draggable) return;
+  let name = it.combo && comboMembers(it).length > 1 ? it.combo : null;
+  if (!name) {
+    const used = new Set(items.map(o => o.combo).filter(Boolean));
+    name = `${it.name} set`;
+    for (let n = 2; used.has(name); n++) name = `${it.name} set ${n}`;
+    setCombo(it.id, name);
+  }
+  linkMode = { combo: name, level: it.level, anchor: it.id, msg: '' };
+  selectedId = it.id;
+  relayout(true);
+}
+function linkClick(it) {
+  if (!it.draggable) linkMode.msg = `${it.name} is a fixture, so it can't join a combo.`;
+  else if (it.level !== linkMode.level) linkMode.msg = 'Pieces in a combo have to be on the same floor.';
+  else if (it.id === linkMode.anchor) linkMode.msg = '';
+  else {
+    setCombo(it.id, it.combo === linkMode.combo ? null : linkMode.combo);
+    linkMode.msg = '';
+    relayout(true);
+    return;
+  }
+  updateSelBar();
+}
+function endLink() { linkMode = null; relayout(true); }
+function unlinkItem(id) { setCombo(id, null); relayout(true); }
+function renameCombo(id) {
+  const it = itemById(id), ms = comboMembers(it);
+  const name = cleanName(prompt('Name for this combo:', it.combo) || '');
+  if (!name || name === it.combo) return;
+  if (items.some(o => o.combo === name && !ms.includes(o))) { alert('Another combo already has that name.'); return; }
+  for (const m of ms) setCombo(m.id, name);
+  relayout(true);
+}
 // Undo every move and remove every added item
-function resetAllMoves() { moves = {}; added = []; removed.clear(); saveMoves(); saveAdded(); saveRemoved(); rebuildDefs(); selectedId = null; relayout(true); }
+function resetAllMoves() {
+  moves = {}; added = []; removed.clear(); comboChanges = {}; linkMode = null;
+  saveMoves(); saveAdded(); saveRemoved(); saveCombos(); rebuildDefs(); selectedId = null; relayout(true);
+}
 // Delete a piece of furniture. Items added here go for good; house.js items are only hidden in this
 // browser (bring them back from Checks), together with anything standing on them (monitors on a desk).
 function deleteItem(id, ask = true) {
@@ -1255,8 +1404,8 @@ function deleteItem(id, ask = true) {
   if (!it || !it.draggable) return; // fixtures stay; change them in house.js
   const i = added.findIndex(a => a.id === id);
   if (i >= 0) {
-    added.splice(i, 1); delete moves[id];
-    saveAdded(); saveMoves(); rebuildDefs();
+    added.splice(i, 1); delete moves[id]; delete comboChanges[id];
+    saveAdded(); saveMoves(); saveCombos(); rebuildDefs();
   } else {
     const onTop = items.filter(o => o.id !== id && !o.added && String(o.z ?? '').includes(id + '.'));
     const names = onTop.map(o => o.name).join(', ');
@@ -1278,6 +1427,7 @@ const removedDefs = () => baseDefs.filter(d => removed.has(d.it.id) && d.it.show
 
 function selectItem(id) {
   selectedId = id;
+  if (!id) linkMode = null;
   for (const k of Object.keys(L)) drawPlanItems(k);
   updateSelBar();
 }
@@ -1294,10 +1444,20 @@ function relayout(full) {
 // The bar at the bottom of the plan: what is selected, its gaps to the walls, and any problems
 const selBar = document.getElementById('selBar');
 function updateSelBar() {
-  const nChanged = items.filter(i => i.moved || i.added).length + removedDefs().length;
+  const nChanged = items.filter(i => i.moved || i.added || i.comboChanged).length + removedDefs().length;
   const it = selectedId && itemById(selectedId);
   if (state.view !== 'plan' || measure.on || (!it && !nChanged)) { selBar.style.display = 'none'; return; }
   selBar.style.display = 'block';
+  if (linkMode) {
+    const ms = items.filter(o => o.combo === linkMode.combo && o.level === linkMode.level);
+    selBar.innerHTML = `<div><b>Linking: ${linkMode.combo}</b></div>` +
+      '<div class="note">Click pieces to add them to this combo. Click a linked piece again to take it out.</div>' +
+      `<div>In the combo: ${ms.map(m => m.name).join(', ')}</div>` +
+      (linkMode.msg ? `<div class="bad">${linkMode.msg}</div>` : '') +
+      '<div class="selbtns"><button data-act="endlink">Done linking</button></div>';
+    selBar.querySelector('button').onclick = endLink;
+    return;
+  }
   if (!it) {
     selBar.innerHTML = `<div class="note">${nChanged} item${nChanged > 1 ? 's' : ''} moved, added or deleted in this browser only, not yet in house.js. ` +
       `Open Checks to copy them into house.js or put everything back.</div>`;
@@ -1306,14 +1466,18 @@ function updateSelBar() {
   const cm0 = v => (v * 100).toFixed(0);
   const g = it.rect ? { left: it.x0 - it.rect.x0, right: it.rect.x1 - it.x1, rear: it.y0 - it.rect.y0, front: it.rect.y1 - it.y1 } : null;
   const probs = furnWarnings.filter(w => w.ids.includes(it.id));
+  const ms = comboMembers(it), inCombo = ms.length > 1;
   selBar.innerHTML =
     `<div><b>${it.name}</b> <span class="note">${cm0(it.w)} x ${cm0(it.d)} x ${cm0(it.h)} cm, facing ${it.facing}${it.moved ? ', moved' : ''}` +
     `${it.added ? ', added in this browser' : ''}${it.added && it.est ? ', typical size (measure yours)' : ''}</span></div>` +
     (g ? `<div class="note">Gaps to walls: left ${cm0(g.left)}, right ${cm0(g.right)}, rear ${cm0(g.rear)}, front ${cm0(g.front)} cm</div>` : '') +
     (probs.length ? probs.map(w => `<div class="bad">${w.text}</div>`).join('') : '<div class="ok">No overlaps or blocked doors.</div>') +
+    (inCombo ? `<div class="note">Combo <b>${it.combo}</b>: ${ms.map(m => m.name).join(', ')}. They move and rotate together.</div>` : '') +
     (it.draggable
-      ? `<div class="selbtns"><button data-act="rotate">Rotate (R)</button>${it.moved ? '<button data-act="reset">Back to house.js position</button>' : ''}` +
-        `${it.added ? '<button data-act="edit">Change size or colour</button>' : ''}<button data-act="delete">Delete</button><button data-act="close">Done</button></div>` +
+      ? `<div class="selbtns"><button data-act="rotate">Rotate (R)</button>${it.moved ? `<button data-act="reset">Back to house.js position</button>` : ''}` +
+        `${it.added ? '<button data-act="edit">Change size or colour</button>' : ''}<button data-act="delete">Delete</button></div>` +
+        `<div class="selbtns"><button data-act="link">${inCombo ? 'Link more' : 'Link with other pieces'}</button>` +
+        `${inCombo ? '<button data-act="unlink">Unlink this piece</button><button data-act="rename">Rename combo</button>' : ''}<button data-act="close">Done</button></div>` +
         '<div class="note">Drag to move (snaps to walls and furniture, hold Alt for free). Arrow keys nudge 1 cm, Shift+arrow 10 cm. Delete key removes it.</div>'
       : '<div class="note">Fixtures stay put. Change them in house.js.</div><div class="selbtns"><button data-act="close">Done</button></div>');
   selBar.querySelectorAll('button').forEach(b => b.onclick = () => {
@@ -1321,6 +1485,9 @@ function updateSelBar() {
     if (b.dataset.act === 'reset') resetItem(it.id);
     if (b.dataset.act === 'edit') openAddPanel(it.id);
     if (b.dataset.act === 'delete') deleteItem(it.id);
+    if (b.dataset.act === 'link') startLink(it.id);
+    if (b.dataset.act === 'unlink') unlinkItem(it.id);
+    if (b.dataset.act === 'rename') renameCombo(it.id);
     if (b.dataset.act === 'close') selectItem(null);
   });
 }
@@ -1329,6 +1496,7 @@ window.addEventListener('keydown', e => {
   if (state.view !== 'plan' || e.ctrlKey || e.metaKey) return;
   if (e.target.closest && e.target.closest('input, select, textarea')) return; // typing in a form
   if (e.key === 'Escape' && addPanel.classList.contains('open')) { closeAddPanel(); return; }
+  if (linkMode) { if (e.key === 'Escape' || e.key === 'Enter') endLink(); return; }
   if (!selectedId) return;
   const step = e.shiftKey ? 0.10 : 0.01;
   const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
@@ -1476,11 +1644,14 @@ function movesSnippet() {
     const f2s = v => String(r2(v));
     parts.push('// New items: add these inside the furniture: [ ... ] list\n' + add.map(it => {
       const size = it.size.map(v => it.estimated ? `est(${f2s(v)})` : f2s(v)).join(', ');
-      const extra = ['mattressTop', 'seat', 'seatDepth', 'side', 'drawers', 'grid'].filter(k => it[k] !== undefined).map(k => `, ${k}: ${JSON.stringify(it[k])}`).join('');
+      const extra = ['mattressTop', 'seat', 'seatDepth', 'side', 'drawers', 'grid', 'combo'].filter(k => it[k] !== undefined && it[k] !== null).map(k => `, ${k}: ${JSON.stringify(it[k])}`).join('');
       return `{ id: "${it.id}", name: ${JSON.stringify(it.name)}, type: "${it.type}", level: "${it.level}", size: [${size}]${extra},\n` +
              `  ${pos(it)}, color: "${it.color}" },${it.estimated ? ' // typical size, measure yours' : ''}`;
     }).join('\n'));
   }
+  for (const it of items.filter(i => i.comboChanged))
+    parts.push(it.combo ? `// ${it.name} (id "${it.id}"): add this to its entry to keep it in the combo\ncombo: ${JSON.stringify(it.combo)},`
+                        : `// ${it.name} (id "${it.id}"): take the combo: field out of its entry`);
   for (const d of removedDefs())
     parts.push(`// ${d.it.name} (id "${d.it.id}"): add this to its entry to hide it (keep the entry if other items are placed against it)\nshow: false,`);
   return parts.join('\n\n');
@@ -1671,10 +1842,10 @@ function apply() {
   for (const k of levelOrder) furnGroups[k].visible = state.furn;
   document.getElementById('furnBtn').classList.toggle('on', state.furn);
   document.getElementById('hint').textContent = plan
-    ? 'Drag furniture to move it, or use Add furniture. Drag the floor to pan, scroll or pinch to zoom, double-click to fit.'
+    ? 'Drag furniture to move it, or use Add furniture. Click a door to open or close it. Drag the floor to pan, scroll or pinch to zoom, double-click to fit.'
     : walk
-      ? 'W A S D or arrow keys to move, Shift to go faster, drag to look around. Reset view goes back to the start.'
-      : 'Drag to orbit, right-drag or two fingers to pan, scroll or pinch to zoom';
+      ? 'W A S D or arrow keys to move, Shift to go faster, drag to look around, E or tap a door to open or close it. Reset view goes back to the start.'
+      : 'Drag to orbit, right-drag or two fingers to pan, scroll or pinch to zoom, click a door to open or close it';
   document.querySelectorAll('#viewMode button').forEach(b => b.classList.toggle('on', b.dataset.view === state.view));
   document.querySelectorAll('#levelBtns button').forEach(b => b.classList.toggle('on', b.dataset.level === state.level));
   const roofBtn = document.getElementById('roofBtn');
@@ -1738,14 +1909,16 @@ html += `<h3>Estimated values to check (${estList.length})</h3><table>` +
         estList.map(e => `<tr><td>${e.name}${e.note ? `<div class="note">${e.note}</div>` : ''}</td><td class="num">${f2(e.value)}</td></tr>`).join('') +
         '</table><div class="note">Openings also carry their own estimated positions and sizes: switch on "Estimated" to see them in orange.</div>';
 const movedItems = items.filter(i => i.moved), addedItems = items.filter(i => i.added), gone = removedDefs();
-if (movedItems.length || addedItems.length || gone.length) {
+const comboItems = items.filter(i => i.comboChanged);
+if (movedItems.length || addedItems.length || gone.length || comboItems.length) {
   html = '<h3>Furniture changed in this browser only</h3>' +
     (movedItems.length ? `<div class="note">Moved: ${movedItems.map(i => i.name).join(', ')}.</div>` : '') +
+    (comboItems.length ? `<div class="note">Combos changed: ${comboItems.map(i => i.name).join(', ')}.</div>` : '') +
     (addedItems.length ? `<div class="note">Added: ${addedItems.map(i => i.name).join(', ')}.</div>` : '') +
     (gone.length ? '<div class="note">Deleted:</div><div class="selbtns">' +
       gone.map(d => `<button data-restore="${d.it.id}">Bring back ${d.it.name}</button>`).join('') + '</div>' : '') +
     '<div class="note">To keep the changes for good, paste these into house.js:</div>' +
-    `<textarea id="movesText" readonly rows="${Math.min(12, movedItems.length * 3 + addedItems.length * 2 + gone.length * 2 + 2)}"></textarea>` +
+    `<textarea id="movesText" readonly rows="${Math.min(12, movedItems.length * 3 + addedItems.length * 2 + gone.length * 2 + comboItems.length * 2 + 2)}"></textarea>` +
     '<div class="selbtns"><button id="copyMoves">Copy</button><button id="resetMoves">Put everything back</button></div>' + html;
 }
 panel.innerHTML = html;
@@ -1942,14 +2115,48 @@ svg.addEventListener('pointermove', e => {
 });
 svg.addEventListener('pointerleave', () => { if (measure.hover) { measure.hover = null; drawPlanMeasures(); } });
 // 3D: a click without dragging (dragging still orbits)
+// A click or tap without dragging: measuring point, or opens/closes the door under the pointer
 let m3Down = null;
-renderer.domElement.addEventListener('pointerdown', e => { m3Down = measure.on && state.view === '3d' ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null; });
+renderer.domElement.addEventListener('pointerdown', e => { m3Down = state.view !== 'plan' ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null; });
 renderer.domElement.addEventListener('pointerup', e => {
   if (!m3Down || e.pointerId !== m3Down.id) return;
   const tap = Math.hypot(e.clientX - m3Down.x, e.clientY - m3Down.y) < 5;
   m3Down = null;
-  if (tap && measure.on && state.view === '3d') { const p = pick3D(e); if (p) addMeasurePoint(p); }
+  if (!tap) return;
+  if (measure.on && state.view === '3d') { const p = pick3D(e); if (p) addMeasurePoint(p); return; }
+  toggleDoor(doorUnder(e, state.view === 'walk' ? walkCam : camera));
 });
+
+// ------------------------------------------------------------------
+// Opening and closing doors: click or tap a door (plan, 3D, walk), E in walk mode for the door
+// you are facing, or the Doors button for all of them.
+// ------------------------------------------------------------------
+function doorUnder(e, cam) {
+  const r = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), cam);
+  const hit = raycaster.intersectObjects(root.children, true).find(h => h.object.isMesh && shown(h.object) && !measureGroup.getObjectById(h.object.id));
+  if (!hit || !hit.object.userData.door) return null;
+  return cam === walkCam && hit.distance > 3 ? null : hit.object.userData.door; // within reach when walking
+}
+function doorInFront() {
+  const fx = Math.cos(player.yaw), fy = Math.sin(player.yaw);
+  let best = null, bd = 1.8;
+  for (const op of doorOps) {
+    if (Math.abs(op.z0 - player.feet) > 0.6) continue; // other floor
+    const w = op.wall, am = (op.a0 + op.a1) / 2, cm = (w.C0 + w.C1) / 2;
+    const dx = (w.alongX ? am : cm) - player.x, dy = (w.alongX ? cm : am) - player.y, d = Math.hypot(dx, dy);
+    if (d < bd && (d < 0.5 || (dx * fx + dy * fy) / d > 0.4)) { bd = d; best = op; }
+  }
+  return best;
+}
+window.addEventListener('keydown', e => {
+  if (state.view === 'walk' && e.code === 'KeyE' && !e.repeat && !e.ctrlKey && !e.metaKey) toggleDoor(doorInFront());
+});
+document.getElementById('doorsBtn').onclick = () => {
+  const close = doorOps.some(o => !o.closed);
+  for (const op of doorOps) setDoor(op, close);
+};
+updateDoorsBtn();
 window.addEventListener('keydown', e => {
   if (!measure.on || e.key !== 'Escape') return;
   if (e.target.closest && e.target.closest('input, select, textarea')) return;
@@ -1983,7 +2190,8 @@ renderer.setAnimationLoop(() => {
 });
 window.addEventListener('resize', () => { if (state.view === 'plan') fitPlan(); });
 window.__house = { env, walls, warnings, roomChecks, get items() { return items; }, get furnWarnings() { return furnWarnings; },
-  get moves() { return moves; }, selectItem, rotateItem, nudgeItem, resetAllMoves, movesSnippet, get added() { return added; }, openAddPanel, deleteItem, measure, setMeasuring, planDx, player, keys, stepWalk, camera, controls, state, apply, fitPlan }; // for debugging in the console
+  get moves() { return moves; }, selectItem, rotateItem, nudgeItem, resetAllMoves, movesSnippet, get added() { return added; }, openAddPanel, deleteItem,
+  doorOps, setDoor, toggleDoor, doorInFront, startLink, linkClick, endLink, unlinkItem, comboMembers, get linkMode() { return linkMode; }, measure, setMeasuring, planDx, player, keys, stepWalk, camera, controls, state, apply, fitPlan }; // for debugging in the console
 </script>
 </body>
 </html>

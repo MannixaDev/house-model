@@ -180,6 +180,8 @@ window.HOUSE = {
   //    Doors: hinge = which end the hinge is at, as seen on the floorplan
   //           (left/right for walls running across, rear/front for walls running front to back).
   //           swing = which way the door opens (rear/front or left/right).
+  //           closed: true = starts closed (doors start open otherwise). You can open and
+  //           close doors in the page too; that is remembered in your browser only.
   // ------------------------------------------------------------------
   openings: [
     // Ground floor, rear wall
@@ -304,6 +306,7 @@ window.HOUSE = {
   //    bed, sofa, cornerSofa (L-shaped: also give seatDepth and side "left" or "right").
   //    show: false hides an item without deleting it.
   //    clearanceIgnore: items to look past when measuring the space in front (e.g. the desk chair).
+  //    combo: "name" links furniture so it moves and rotates together in the plan (same name = same combo).
   // ------------------------------------------------------------------
   fixtures: [
     // Bathroom (positions scaled from the floorplan)
