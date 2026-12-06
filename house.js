@@ -53,7 +53,7 @@ window.HOUSE = {
     b3CupToFront:   est(1.60, "bedroom 3 cupboard: far edge from the front wall"),
     b3CupFromFront: est(0.90, "bedroom 3 cupboard: near edge from the front wall"),
     b3CupRaise:     est(0.35, "bedroom 3 cupboard floor is raised over the stairs (bulkhead)"),
-    boxingWidth:    est(0.38, "boxed-in block in the kitchen next to the fridge space"),
+    boxingWidth:    est(0.38, "boxed-in block in the kitchen (probably the living room chimney breast), base units stand in front of it"),
     boxingFromRear: est(1.40, "where the kitchen boxing starts, from the rear wall"),
   },
 
@@ -314,18 +314,45 @@ window.HOUSE = {
     { id: "basin", name: "Basin", type: "basin", level: "first", size: [est(0.55), est(0.45), est(0.85)],
       facing: "rear", midX: est("inL + 1.11"), front: "rearRoomsF", color: "#f4f4f2" },
 
-    // Kitchen
+    // Kitchen (layout from the listing photos 8 to 13; all sizes and positions to measure).
+    // Left (gable) wall, from the rear: sink under the window, washing machine, base unit,
+    // oven under the hob with a chimney hood above, base units, fridge freezer at the hall end.
+    { id: "fridge", name: "Fridge freezer", type: "box", level: "ground", size: [est(0.60), est(0.65), est(1.80)],
+      facing: "right", left: "inL", front: "kitchenF", color: "#f2f2ef" },
     { id: "worktop", name: "Worktop", type: "worktop", level: "ground",
-      size: [est(4.90, "the official kitchen length 4.90 may be this worktop run"), est(0.60), est(0.90)],
-      facing: "right", left: "inL", rear: "inRear", color: "#e9e4da", topColor: "#7a6a58" },
+      size: ["fridge.rear - inRear", est(0.60), est(0.90)],   // runs from the rear wall to the fridge
+      facing: "right", left: "inL", rear: "inRear", color: "#ece6d6", topColor: "#8a6a48" },
     { id: "sink", name: "Sink", type: "box", level: "ground", size: [est(1.00), est(0.50), 0.02],
       facing: "right", left: "inL + 0.05", rear: est("inRear + 0.47"), z: "worktop.top", color: "#b8bec4" },
     { id: "hob", name: "Hob", type: "box", level: "ground", size: [est(0.60), est(0.52), 0.01],
       facing: "right", left: "inL + 0.04", rear: est("inRear + 2.56"), z: "worktop.top", color: "#26282a" },
-    { id: "tallUnits", name: "Tall units", note: "fridge space / tall cupboards next to the boxing",
-      type: "box", level: "ground", size: ["bed3WallR - boxingR", est(0.52), est(2.00)],
-      facing: "left", right: "boxingL", rear: "boxingR", color: "#e9e4da" },
-    // Washer and dryer spaces: position not shown on the floorplan, add once known.
+    // Appliance fronts set into the worktop run (drawn as their front faces so they don't overlap it)
+    { id: "washer", name: "Washing machine", type: "box", level: "ground", size: [est(0.60), 0.02, est(0.82)],
+      facing: "right", left: "worktop.right", rear: "sink.front", z: 0.02, color: "#fbfbfb", label: false },
+    { id: "oven", name: "Oven", type: "box", level: "ground", size: ["hob.front - hob.rear", 0.02, est(0.72)],
+      facing: "right", left: "worktop.right", rear: "hob.rear", z: est(0.10), color: "#2b2d30", label: false },
+    // Chimney hood over the hob
+    { id: "hood", name: "Cooker hood", type: "box", level: "ground", size: ["hob.front - hob.rear", est(0.50), 0.12],
+      facing: "right", left: "inL", rear: "hob.rear", z: est(1.60), color: "#b9bdc1", label: false },
+    { id: "hoodFlue", name: "Hood chimney", type: "box", level: "ground", size: [0.25, 0.25, "ceilingGround - hood.top"],
+      facing: "right", left: "inL", midY: "hob.midY", z: "hood.top", color: "#b9bdc1", label: false },
+    // Wall cupboards on the left wall, either side of the hood
+    { id: "wallUnitsL1", name: "Wall cupboards", type: "box", level: "ground", size: [est(1.20), est(0.32), est(0.72)],
+      facing: "right", left: "inL", front: "hob.rear", z: est(1.45), color: "#ece6d6", label: false },
+    { id: "wallUnitsL2", name: "Wall cupboards", type: "box", level: "ground", size: ["fridge.rear - hob.front", est(0.32), est(0.72)],
+      facing: "right", left: "inL", rear: "hob.front", z: est(1.45), color: "#ece6d6", label: false },
+
+    // Right side: small base unit in the rear corner by the back door (microwave), wall cupboard above
+    { id: "cornerUnit", name: "Corner unit", type: "worktop", level: "ground", size: [est(0.60), est(0.45), est(0.90)],
+      facing: "front", right: "spineL", rear: "inRear", color: "#ece6d6", topColor: "#8a6a48" },
+    { id: "wallUnitC", name: "Wall cupboard", type: "box", level: "ground", size: [est(0.60), est(0.32), est(0.72)],
+      facing: "front", right: "spineL", rear: "inRear", z: est(1.45), color: "#ece6d6", label: false },
+    // Then, past the living room door, base units (3 drawers and a double cupboard) against the
+    // boxed-in chimney breast, with three wall cupboards above
+    { id: "baseUnitsR", name: "Base units", type: "worktop", level: "ground", size: [est(1.20), est(0.60), est(0.90)],
+      facing: "left", right: "boxingL", front: "bed3WallR", color: "#ece6d6", topColor: "#8a6a48" },
+    { id: "wallUnitsR", name: "Wall cupboards", type: "box", level: "ground", size: ["baseUnitsR.front - baseUnitsR.rear", est(0.32), est(0.72)],
+      facing: "left", right: "boxingL", front: "bed3WallR", z: est(1.45), color: "#ece6d6", label: false },
 
     // Landing
     { id: "boiler", name: "Boiler", type: "box", level: "first", size: [est(0.40), est(0.30), est(0.70)],
@@ -373,6 +400,7 @@ window.HOUSE = {
     { group: "Bedroom", name: "Double bed",       type: "bed",     size: [1.35, 1.90, 1.00], mattressTop: 0.50, color: "#b9c4cc", estimated: true },
     { group: "Bedroom", name: "King size bed",    type: "bed",     size: [1.50, 2.00, 1.00], mattressTop: 0.50, color: "#b9c4cc", estimated: true },
     { group: "Bedroom", name: "Bedside table",    type: "drawers", size: [0.45, 0.40, 0.55], drawers: 2, color: "#ece8e0", estimated: true },
+    { group: "Bedroom", name: "Small bedside table", type: "drawers", size: [0.35, 0.30, 0.45], drawers: 1, color: "#ece8e0", estimated: true },
     { group: "Bedroom", name: "Double wardrobe",  type: "box",     size: [1.00, 0.60, 2.00], color: "#e2dccf", estimated: true },
     { group: "Bedroom", name: "Chest of drawers", type: "drawers", size: [0.80, 0.45, 0.80], drawers: 4, color: "#ece8e0", estimated: true },
     { group: "Living",  name: "Sofa (3 seat)",type: "sofa",    size: [2.00, 0.90, 0.85], seat: 0.45, color: "#7d8b99", estimated: true },
