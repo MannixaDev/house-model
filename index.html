@@ -533,8 +533,8 @@ const furnGroups = {};
 for (const k of Object.keys(L)) { furnGroups[k] = new THREE.Group(); groups[k].add(furnGroups[k]); }
 const matCache = {};
 const colMat = c => matCache[c] || (matCache[c] = mat(new THREE.Color(c).getHex()));
-const baseDefs = [...(H.fixtures || []).map(it => ({ it, cat: 'fixture' })), ...(H.furniture || []).map(it => ({ it, cat: 'furniture' }))]
-  .filter(d => d.it.show !== false);
+// Items with show: false are still worked out (others may be placed against them) but not shown.
+const baseDefs = [...(H.fixtures || []).map(it => ({ it, cat: 'fixture' })), ...(H.furniture || []).map(it => ({ it, cat: 'furniture' }))];
 let itemDefs = [];
 let items = [];
 let estItemMeshes = [];
@@ -556,12 +556,44 @@ added = added.filter(a => a && typeof a.id === 'string' && /^[A-Za-z_]\w*$/.test
   Array.isArray(a.size) && a.size.length === 3 && a.size.every(v => typeof v === 'number' && v > 0) &&
   typeof a.left === 'number' && typeof a.rear === 'number');
 const saveAdded = () => { try { localStorage.setItem(ADDED_KEY, JSON.stringify(added)); } catch { /* storage unavailable */ } };
+// house.js furniture deleted in this browser (ids). Still worked out, just not shown, so anything
+// placed against it stays where it is.
+const REMOVED_KEY = 'fettyPlace.removed.v1';
+let removed = new Set();
+try { const r = JSON.parse(localStorage.getItem(REMOVED_KEY) || '[]'); if (Array.isArray(r)) removed = new Set(r.filter(v => typeof v === 'string')); } catch { /* ignore */ }
+const saveRemoved = () => { try { localStorage.setItem(REMOVED_KEY, JSON.stringify([...removed])); } catch { /* storage unavailable */ } };
 function rebuildDefs() {
   const ids = new Set(baseDefs.map(d => d.it.id));
   added = added.filter(a => !ids.has(a.id)); // house.js wins if the same id is there now
   itemDefs = [...baseDefs, ...added.map(it => ({ it, cat: 'furniture', isAdded: true }))];
 }
 rebuildDefs();
+
+// From the item's own frame (x across its width, y towards its front, origin at its middle)
+// to plan coordinates, turned the same way as the 3D model.
+function itemToPlan(it, lx, ly) {
+  const a = FACINGS[it.facing], c = Math.cos(a), s = Math.sin(a), cx = (it.x0 + it.x1) / 2, cy = (it.y0 + it.y1) / 2;
+  return [cx + lx * c - ly * s, cy + lx * s + ly * c];
+}
+// The item's outline in its own frame: a rectangle, or an L for a corner sofa.
+// side "left" / "right" = where the corner section is as you face the sofa's front.
+const cornerDepth = it => Math.min(num(it.seatDepth ?? Math.min(it.w, it.d) / 2, `${it.id} seatDepth`), it.w, it.d);
+function localParts(it) {
+  const X0 = -it.w / 2, X1 = it.w / 2, Y0 = -it.d / 2, Y1 = it.d / 2;
+  if (it.type !== 'cornerSofa') return [[X0, X1, Y0, Y1]];
+  const sd = cornerDepth(it), m = it.side === 'left' ? -1 : 1;
+  const xr = (a, b) => m > 0 ? [a, b] : [-b, -a];
+  return [[X0, X1, Y0, Y0 + sd], [...xr(X1 - sd, X1), Y0 + sd, Y1]];
+}
+// The footprint on the plan as rectangles (one, or two for an L), used for overlaps, doors and walking
+function itemParts(it) {
+  const r6 = v => Math.round(v * 1e6) / 1e6;
+  return localParts(it).map(([a0, a1, b0, b1]) => {
+    const pts = [[a0, b0], [a1, b0], [a0, b1], [a1, b1]].map(([x, y]) => itemToPlan(it, x, y));
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    return { x0: r6(Math.min(...xs)), x1: r6(Math.max(...xs)), y0: r6(Math.min(...ys)), y1: r6(Math.max(...ys)) };
+  });
+}
 
 // Work out every item's position from house.js plus any moves. Items listed later can refer to
 // earlier ones (desk.rear), so moving the desk also moves things placed against it.
@@ -590,16 +622,18 @@ function computeItems() {
     const zb = num(it.z ?? 0, `${ctx} z`);
     const item = { ...it, facing, cat, lv, w, d, h, x0, x1: x0 + fx, y0, y1: y0 + fy, zb, z0: lv.z + zb, z1: lv.z + zb + h,
                    est: hasEst(it), moved: !!mv && !isAdded, added: !!isAdded, draggable: cat === 'furniture' && it.type !== 'paint' };
+    item.parts = itemParts(item);
     Object.assign(env, {
       [`${it.id}.left`]: item.x0, [`${it.id}.right`]: item.x1, [`${it.id}.rear`]: item.y0, [`${it.id}.front`]: item.y1,
       [`${it.id}.midX`]: (item.x0 + item.x1) / 2, [`${it.id}.midY`]: (item.y0 + item.y1) / 2,
       [`${it.id}.top`]: zb + h, [`${it.id}.bottom`]: zb,
     });
+    if (it.show === false || (removed.has(it.id) && !isAdded)) continue; // hidden or deleted: keep its edges, don't show it
     items.push(item);
   }
   // Collision shapes for walking
   for (let i = solids.length - 1; i >= 0; i--) if (solids[i].furn) solids.splice(i, 1);
-  for (const item of items) if (item.type !== 'paint') solids.push({ x0: item.x0, x1: item.x1, y0: item.y0, y1: item.y1, z0: item.z0, z1: item.z1, furn: true });
+  for (const item of items) if (item.type !== 'paint') for (const p of item.parts) solids.push({ ...p, z0: item.z0, z1: item.z1, furn: true });
 }
 
 function buildItems3D() {
@@ -706,6 +740,19 @@ function buildItem3D(it) {
       lb(X0, X0 + aw, Y0 + bd, Y1, seat, armTop); lb(X1 - aw, X1, Y0 + bd, Y1, seat, armTop);
       break;
     }
+    case 'cornerSofa': {
+      // L shape: seats along the back and down the corner section, backs on the outside of both,
+      // an arm at the open end of the long side. Built with the corner on the right, mirrored for left.
+      const seat = Math.min(num(it.seat ?? Hh * 0.5, `${it.id} seat`), Hh), sd = cornerDepth(it);
+      const bd = Math.min(0.22, sd * 0.25), aw = Math.min(0.2, W * 0.1), armTop = seat + (Hh - seat) * 0.5;
+      const lm = (a, b, ...rest) => it.side === 'left' ? lb(-b, -a, ...rest) : lb(a, b, ...rest);
+      lm(X0, X1, Y0, Y0 + sd, 0, seat);
+      lm(X1 - sd, X1, Y0 + sd, Y1, 0, seat);
+      lm(X0, X1, Y0, Y0 + bd, seat, Hh);
+      lm(X1 - bd, X1, Y0 + bd, Y1, seat, Hh);
+      lm(X0, X0 + aw, Y0 + bd, Y0 + sd, seat, armTop);
+      break;
+    }
     case 'paint': lb(X0, X1, Y0, Y1, 0, Hh, m, false); break;
     default: lb(X0, X1, Y0, Y1, 0, Hh);
   }
@@ -723,13 +770,19 @@ function checkFurniture() {
   for (let i = 0; i < solid.length; i++) for (let j = i + 1; j < solid.length; j++) {
     const a = solid[i], b = solid[j];
     if (a.level !== b.level) continue;
-    const ox = ov(a.x0, a.x1, b.x0, b.x1), oy = ov(a.y0, a.y1, b.y0, b.y1), oz = ov(a.z0, a.z1, b.z0, b.z1);
-    if (ox > 0.005 && oy > 0.005 && oz > 0.005) warnF(`${a.name} and ${b.name} overlap by ${cmS(ox)} x ${cmS(oy)} cm.`, [a.id, b.id]);
+    const oz = ov(a.z0, a.z1, b.z0, b.z1);
+    if (oz <= 0.005) continue;
+    let worst = null; // largest overlap between any part of a and any part of b (L shapes have two parts)
+    for (const pa of a.parts) for (const pb of b.parts) {
+      const ox = ov(pa.x0, pa.x1, pb.x0, pb.x1), oy = ov(pa.y0, pa.y1, pb.y0, pb.y1);
+      if (ox > 0.005 && oy > 0.005 && (!worst || ox * oy > worst[0] * worst[1])) worst = [ox, oy];
+    }
+    if (worst) warnF(`${a.name} and ${b.name} overlap by ${cmS(worst[0])} x ${cmS(worst[1])} cm.`, [a.id, b.id]);
   }
   for (const it of items) {
     const rects = roomChecks.filter(rm => rm.level === it.level).flatMap(rm => rm.rects.map(rc => ({ ...rc, rm })));
-    const area = (it.x1 - it.x0) * (it.y1 - it.y0);
-    const covered = rects.reduce((s, rc) => s + Math.max(0, ov(it.x0, it.x1, rc.x0, rc.x1)) * Math.max(0, ov(it.y0, it.y1, rc.y0, rc.y1)), 0);
+    const area = it.parts.reduce((s, p) => s + (p.x1 - p.x0) * (p.y1 - p.y0), 0);
+    const covered = it.parts.reduce((s, p) => s + rects.reduce((t, rc) => t + Math.max(0, ov(p.x0, p.x1, rc.x0, rc.x1)) * Math.max(0, ov(p.y0, p.y1, rc.y0, rc.y1)), 0), 0);
     if (covered < area - 1e-4) warnF(`${it.name} sticks into a wall or out of the rooms.`, [it.id]);
     it.rect = rects.find(rc => (it.x0 + it.x1) / 2 >= rc.x0 && (it.x0 + it.x1) / 2 <= rc.x1 && (it.y0 + it.y1) / 2 >= rc.y0 && (it.y0 + it.y1) / 2 <= rc.y1);
     if (it.type === 'paint') continue;
@@ -741,10 +794,13 @@ function checkFurniture() {
           for (const { P, leafW, dirAt } of op.leafGeom) {
             const dv = dirAt(0).map(Math.round), nv = dirAt(Math.PI / 2).map(Math.round);
             const qx = [P[0], P[0] + leafW * (dv[0] + nv[0])].sort((p, q) => p - q), qy = [P[1], P[1] + leafW * (dv[1] + nv[1])].sort((p, q) => p - q);
-            const rx0 = Math.max(it.x0, qx[0]), rx1 = Math.min(it.x1, qx[1]), ry0 = Math.max(it.y0, qy[0]), ry1 = Math.min(it.y1, qy[1]);
-            if (rx1 - rx0 <= 0.005 || ry1 - ry0 <= 0.005) continue;
-            const nx = Math.min(Math.max(P[0], rx0), rx1), ny = Math.min(Math.max(P[1], ry0), ry1);
-            if (Math.hypot(nx - P[0], ny - P[1]) < leafW - 0.005) { warnF(`${it.name} is in the swing of door ${op.id}.`, [it.id], op.id); break; }
+            const inSwing = it.parts.some(pt => {
+              const rx0 = Math.max(pt.x0, qx[0]), rx1 = Math.min(pt.x1, qx[1]), ry0 = Math.max(pt.y0, qy[0]), ry1 = Math.min(pt.y1, qy[1]);
+              if (rx1 - rx0 <= 0.005 || ry1 - ry0 <= 0.005) return false;
+              const nx = Math.min(Math.max(P[0], rx0), rx1), ny = Math.min(Math.max(P[1], ry0), ry1);
+              return Math.hypot(nx - P[0], ny - P[1]) < leafW - 0.005;
+            });
+            if (inSwing) { warnF(`${it.name} is in the swing of door ${op.id}.`, [it.id], op.id); break; }
           }
         } else if (op.type === 'window') {
           // A 10 cm strip in front of the window on both sides of the wall
@@ -905,10 +961,22 @@ function drawPlanItems(k) {
       sv('line', vert ? { x1: x, y1: y, x2: x, y2: y + ht } : { x1: x, y1: y, x2: x + wd, y2: y }, ig).setAttribute('style', `stroke:${it.color};stroke-width:6px;vector-effect:non-scaling-stroke`);
       continue;
     }
-    sv('rect', { x, y, width: wd, height: ht, rx: it.type === 'chair' ? 12 : 0, fill: it.color || '#bbb', class: 'item-body' }, ig);
-    // Thicker line on the item's front edge shows which way it faces
-    const fe = { right: [x + wd, y, x + wd, y + ht], left: [x, y, x, y + ht], front: [x, y + ht, x + wd, y + ht], rear: [x, y, x + wd, y] }[it.facing];
-    sv('line', { x1: fe[0], y1: fe[1], x2: fe[2], y2: fe[3], class: 'item-front' }, ig);
+    let labelAt = [x + wd / 2, y + ht / 2];
+    if (it.type === 'cornerSofa') {
+      // L outline, with thick lines along the seat fronts
+      const X0 = -it.w / 2, X1 = it.w / 2, Y0 = -it.d / 2, Y1 = it.d / 2, sd = cornerDepth(it), m = it.side === 'left' ? -1 : 1;
+      const P = (lx, ly) => itemToPlan(it, lx * m, ly).map(v => v * S);
+      const outline = [P(X0, Y0), P(X1, Y0), P(X1, Y1), P(X1 - sd, Y1), P(X1 - sd, Y0 + sd), P(X0, Y0 + sd)];
+      sv('polygon', { points: outline.map(p => p.join(',')).join(' '), fill: it.color || '#bbb', class: 'item-body' }, ig);
+      const fr = [P(X0, Y0 + sd), P(X1 - sd, Y0 + sd), P(X1 - sd, Y1)];
+      sv('polyline', { points: fr.map(p => p.join(',')).join(' '), class: 'item-front', fill: 'none' }, ig);
+      labelAt = P((X0 + X1 - sd) / 2, Y0 + sd / 2);
+    } else {
+      sv('rect', { x, y, width: wd, height: ht, rx: it.type === 'chair' ? 12 : 0, fill: it.color || '#bbb', class: 'item-body' }, ig);
+      // Thicker line on the item's front edge shows which way it faces
+      const fe = { right: [x + wd, y, x + wd, y + ht], left: [x, y, x, y + ht], front: [x, y + ht, x + wd, y + ht], rear: [x, y, x + wd, y] }[it.facing];
+      sv('line', { x1: fe[0], y1: fe[1], x2: fe[2], y2: fe[3], class: 'item-front' }, ig);
+    }
     if (it.type === 'shelf' && it.grid) {
       const [cols] = it.grid;
       for (let c = 1; c < cols; c++) {
@@ -919,9 +987,10 @@ function drawPlanItems(k) {
     }
     if (it.label !== false) {
       const c = new THREE.Color(it.color || '#bbbbbb'), lum = 0.3 * c.r + 0.59 * c.g + 0.11 * c.b;
-      const t = sv('text', { x: x + wd / 2, y: y + ht / 2, class: 'iname', 'dominant-baseline': 'middle' }, furnLabelsG, it.name);
+      const t = sv('text', { x: labelAt[0], y: labelAt[1], class: 'iname', 'dominant-baseline': 'middle' }, furnLabelsG, it.name);
       if (lum < 0.45) t.setAttribute('style', 'fill:#fff');
-      if (ht > wd * 1.6 && ht > 60) t.setAttribute('transform', `rotate(-90 ${x + wd / 2} ${y + ht / 2})`);
+      if (it.type !== 'cornerSofa' && ht > wd * 1.6 && ht > 60) t.setAttribute('transform', `rotate(-90 ${labelAt[0]} ${labelAt[1]})`);
+      if (it.type === 'cornerSofa' && (it.facing === 'left' || it.facing === 'right')) t.setAttribute('transform', `rotate(-90 ${labelAt[0]} ${labelAt[1]})`);
     }
   }
   // Doors whose swing is blocked
@@ -1178,15 +1247,34 @@ function nudgeItem(id, dx, dy) {
 }
 function resetItem(id) { delete moves[id]; saveMoves(); relayout(true); }
 // Undo every move and remove every added item
-function resetAllMoves() { moves = {}; added = []; saveMoves(); saveAdded(); rebuildDefs(); selectedId = null; relayout(true); }
-function deleteItem(id) {
+function resetAllMoves() { moves = {}; added = []; removed.clear(); saveMoves(); saveAdded(); saveRemoved(); rebuildDefs(); selectedId = null; relayout(true); }
+// Delete a piece of furniture. Items added here go for good; house.js items are only hidden in this
+// browser (bring them back from Checks), together with anything standing on them (monitors on a desk).
+function deleteItem(id, ask = true) {
+  const it = itemById(id);
+  if (!it || !it.draggable) return; // fixtures stay; change them in house.js
   const i = added.findIndex(a => a.id === id);
-  if (i < 0) return; // only items added here can be deleted; house.js items are changed in house.js
-  added.splice(i, 1); delete moves[id];
-  saveAdded(); saveMoves(); rebuildDefs();
+  if (i >= 0) {
+    added.splice(i, 1); delete moves[id];
+    saveAdded(); saveMoves(); rebuildDefs();
+  } else {
+    const onTop = items.filter(o => o.id !== id && !o.added && String(o.z ?? '').includes(id + '.'));
+    const names = onTop.map(o => o.name).join(', ');
+    if (ask && !confirm(`Delete ${it.name}${onTop.length ? ` and what stands on it (${names})` : ''}? ` +
+                        'This only hides it in this browser: you can bring it back from Checks.')) return;
+    for (const o of [it, ...onTop]) removed.add(o.id);
+    saveRemoved();
+  }
   if (selectedId === id) selectedId = null;
   relayout(true);
 }
+// Bring back a deleted house.js item, and anything standing on it that went with it
+function restoreItem(id) {
+  removed.delete(id);
+  for (const d of baseDefs) if (String(d.it.z ?? '').includes(id + '.')) removed.delete(d.it.id);
+  saveRemoved(); relayout(true);
+}
+const removedDefs = () => baseDefs.filter(d => removed.has(d.it.id) && d.it.show !== false);
 
 function selectItem(id) {
   selectedId = id;
@@ -1206,12 +1294,12 @@ function relayout(full) {
 // The bar at the bottom of the plan: what is selected, its gaps to the walls, and any problems
 const selBar = document.getElementById('selBar');
 function updateSelBar() {
-  const nChanged = items.filter(i => i.moved || i.added).length;
+  const nChanged = items.filter(i => i.moved || i.added).length + removedDefs().length;
   const it = selectedId && itemById(selectedId);
   if (state.view !== 'plan' || measure.on || (!it && !nChanged)) { selBar.style.display = 'none'; return; }
   selBar.style.display = 'block';
   if (!it) {
-    selBar.innerHTML = `<div class="note">${nChanged} item${nChanged > 1 ? 's' : ''} moved or added in this browser only, not yet in house.js. ` +
+    selBar.innerHTML = `<div class="note">${nChanged} item${nChanged > 1 ? 's' : ''} moved, added or deleted in this browser only, not yet in house.js. ` +
       `Open Checks to copy them into house.js or put everything back.</div>`;
     return;
   }
@@ -1225,8 +1313,8 @@ function updateSelBar() {
     (probs.length ? probs.map(w => `<div class="bad">${w.text}</div>`).join('') : '<div class="ok">No overlaps or blocked doors.</div>') +
     (it.draggable
       ? `<div class="selbtns"><button data-act="rotate">Rotate (R)</button>${it.moved ? '<button data-act="reset">Back to house.js position</button>' : ''}` +
-        `${it.added ? '<button data-act="edit">Change size or colour</button><button data-act="delete">Delete</button>' : ''}<button data-act="close">Done</button></div>` +
-        `<div class="note">Drag to move (snaps to walls and furniture, hold Alt for free). Arrow keys nudge 1 cm, Shift+arrow 10 cm.${it.added ? ' Delete key removes it.' : ''}</div>`
+        `${it.added ? '<button data-act="edit">Change size or colour</button>' : ''}<button data-act="delete">Delete</button><button data-act="close">Done</button></div>` +
+        '<div class="note">Drag to move (snaps to walls and furniture, hold Alt for free). Arrow keys nudge 1 cm, Shift+arrow 10 cm. Delete key removes it.</div>'
       : '<div class="note">Fixtures stay put. Change them in house.js.</div><div class="selbtns"><button data-act="close">Done</button></div>');
   selBar.querySelectorAll('button').forEach(b => b.onclick = () => {
     if (b.dataset.act === 'rotate') rotateItem(it.id);
@@ -1263,7 +1351,7 @@ const PRESET_FIELDS = new Set(['group', 'name', 'type', 'size', 'color', 'note',
 
 // A one-word id from the name (Double bed -> doubleBed, doubleBed2, ...)
 function newItemId(name) {
-  const words = cleanName(name).replace(/[^A-Za-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+  const words = (cleanName(name).replace(/\(.*?\)/g, ' ').trim() || cleanName(name)).replace(/[^A-Za-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
   let base = words.map((w, i) => i ? w[0].toUpperCase() + w.slice(1).toLowerCase() : w.toLowerCase()).join('') || 'item';
   if (!/^[A-Za-z_]/.test(base)) base = 'item' + base;
   const used = new Set(itemDefs.map(d => d.it.id));
@@ -1354,7 +1442,8 @@ function openAddPanel(editId = null) {
       const [x0, y0] = freeSpot(rm, size[0], size[1]);
       const def = { id, name, type: p ? p.type || 'box' : 'box', level: rm.level, size, facing: 'front', left: x0, rear: y0, color };
       if (p) {
-        for (const [k, v] of Object.entries(p)) if (!PRESET_FIELDS.has(k)) def[k] = Array.isArray(v) ? v.map(x => num(x, `preset ${p.name} ${k}`)) : num(v, `preset ${p.name} ${k}`);
+        for (const [k, v] of Object.entries(p)) if (!PRESET_FIELDS.has(k))
+          def[k] = k === 'side' ? (v === 'left' ? 'left' : 'right') : Array.isArray(v) ? v.map(x => num(x, `preset ${p.name} ${k}`)) : num(v, `preset ${p.name} ${k}`);
         const sameSize = p.size.every((v, i) => Math.abs(num(v, 'preset') - size[i]) < 0.0005);
         if (sameSize && hasEst(p)) { def.estimated = true; def.note = 'typical size, measure yours'; }
       }
@@ -1387,11 +1476,13 @@ function movesSnippet() {
     const f2s = v => String(r2(v));
     parts.push('// New items: add these inside the furniture: [ ... ] list\n' + add.map(it => {
       const size = it.size.map(v => it.estimated ? `est(${f2s(v)})` : f2s(v)).join(', ');
-      const extra = ['mattressTop', 'seat', 'drawers', 'grid'].filter(k => it[k] !== undefined).map(k => `, ${k}: ${JSON.stringify(it[k])}`).join('');
+      const extra = ['mattressTop', 'seat', 'seatDepth', 'side', 'drawers', 'grid'].filter(k => it[k] !== undefined).map(k => `, ${k}: ${JSON.stringify(it[k])}`).join('');
       return `{ id: "${it.id}", name: ${JSON.stringify(it.name)}, type: "${it.type}", level: "${it.level}", size: [${size}]${extra},\n` +
              `  ${pos(it)}, color: "${it.color}" },${it.estimated ? ' // typical size, measure yours' : ''}`;
     }).join('\n'));
   }
+  for (const d of removedDefs())
+    parts.push(`// ${d.it.name} (id "${d.it.id}"): add this to its entry to hide it (keep the entry if other items are placed against it)\nshow: false,`);
   return parts.join('\n\n');
 }
 
@@ -1646,13 +1737,15 @@ if (warnings.length) html += '<h3>Warnings</h3><ul>' + warnings.map(w => `<li cl
 html += `<h3>Estimated values to check (${estList.length})</h3><table>` +
         estList.map(e => `<tr><td>${e.name}${e.note ? `<div class="note">${e.note}</div>` : ''}</td><td class="num">${f2(e.value)}</td></tr>`).join('') +
         '</table><div class="note">Openings also carry their own estimated positions and sizes: switch on "Estimated" to see them in orange.</div>';
-const movedItems = items.filter(i => i.moved), addedItems = items.filter(i => i.added);
-if (movedItems.length || addedItems.length) {
-  html = '<h3>Moved and added furniture (this browser only)</h3>' +
+const movedItems = items.filter(i => i.moved), addedItems = items.filter(i => i.added), gone = removedDefs();
+if (movedItems.length || addedItems.length || gone.length) {
+  html = '<h3>Furniture changed in this browser only</h3>' +
     (movedItems.length ? `<div class="note">Moved: ${movedItems.map(i => i.name).join(', ')}.</div>` : '') +
     (addedItems.length ? `<div class="note">Added: ${addedItems.map(i => i.name).join(', ')}.</div>` : '') +
-    '<div class="note">To keep them for good, paste these into house.js:</div>' +
-    `<textarea id="movesText" readonly rows="${Math.min(12, movedItems.length * 3 + addedItems.length * 2 + 2)}"></textarea>` +
+    (gone.length ? '<div class="note">Deleted:</div><div class="selbtns">' +
+      gone.map(d => `<button data-restore="${d.it.id}">Bring back ${d.it.name}</button>`).join('') + '</div>' : '') +
+    '<div class="note">To keep the changes for good, paste these into house.js:</div>' +
+    `<textarea id="movesText" readonly rows="${Math.min(12, movedItems.length * 3 + addedItems.length * 2 + gone.length * 2 + 2)}"></textarea>` +
     '<div class="selbtns"><button id="copyMoves">Copy</button><button id="resetMoves">Put everything back</button></div>' + html;
 }
 panel.innerHTML = html;
@@ -1663,6 +1756,7 @@ if (mt) {
     try { await navigator.clipboard.writeText(mt.value); e.target.textContent = 'Copied'; }
     catch { mt.select(); e.target.textContent = 'Press Ctrl+C'; }
   };
+  panel.querySelectorAll('[data-restore]').forEach(b => b.onclick = () => restoreItem(b.dataset.restore));
   document.getElementById('resetMoves').onclick = () => {
     if (added.length && !confirm(`This also deletes the ${added.length} added item${added.length > 1 ? 's' : ''}. Put everything back?`)) return;
     resetAllMoves();

@@ -301,7 +301,7 @@ window.HOUSE = {
   //    Formulas can use lines, dims, and edges of items listed ABOVE this one:
   //    name.left, name.right, name.rear, name.front, name.midX, name.midY, name.top.
   //    type (how it is drawn): box, desk, drawers, shelf, chair, monitor, bath, wc, basin, worktop, paint,
-  //    bed, sofa.
+  //    bed, sofa, cornerSofa (L-shaped: also give seatDepth and side "left" or "right").
   //    show: false hides an item without deleting it.
   //    clearanceIgnore: items to look past when measuring the space in front (e.g. the desk chair).
   // ------------------------------------------------------------------
@@ -364,7 +364,8 @@ window.HOUSE = {
   //     Change them to your own pieces' sizes, or add more. Width is left to right as you
   //     face the front; for beds the front is the foot end and the height is the headboard.
   //     Beds are mattress sizes; a frame usually adds 5 to 15 cm each way.
-  //     Extra fields: mattressTop (bed), seat (sofa, chair), drawers (drawers), grid (shelf).
+  //     Extra fields: mattressTop (bed), seat (sofa, chair), seatDepth and side (cornerSofa),
+  //     drawers (drawers), grid (shelf).
   // ------------------------------------------------------------------
   furniturePresets: [
     { group: "Bedroom", name: "Single bed",       type: "bed",     size: [0.90, 1.90, 0.90], mattressTop: 0.50, color: "#b9c4cc", estimated: true },
@@ -376,7 +377,12 @@ window.HOUSE = {
     { group: "Bedroom", name: "Chest of drawers", type: "drawers", size: [0.80, 0.45, 0.80], drawers: 4, color: "#ece8e0", estimated: true },
     { group: "Living",  name: "Sofa (3 seat)",type: "sofa",    size: [2.00, 0.90, 0.85], seat: 0.45, color: "#7d8b99", estimated: true },
     { group: "Living",  name: "Sofa (2 seat)",type: "sofa",    size: [1.60, 0.90, 0.85], seat: 0.45, color: "#7d8b99", estimated: true },
-    { group: "Living",  name: "Armchair",         type: "sofa",    size: [0.85, 0.85, 0.90], seat: 0.45, color: "#8f8a7d", estimated: true },
+    // Corner sofas: size is the whole L (width along the back, depth to the end of the corner
+    // section); seatDepth is how deep each arm of the L is. side = where the corner section is
+    // as you face the sofa from the front.
+    { group: "Living",  name: "Corner sofa (corner on the left)",  type: "cornerSofa", size: [2.40, 1.80, 0.85], seatDepth: 0.90, side: "left",  seat: 0.45, color: "#7d8b99", estimated: true },
+    { group: "Living",  name: "Corner sofa (corner on the right)", type: "cornerSofa", size: [2.40, 1.80, 0.85], seatDepth: 0.90, side: "right", seat: 0.45, color: "#7d8b99", estimated: true },
+    { group: "Living",  name: "Armchair",        type: "sofa",    size: [0.85, 0.85, 0.90], seat: 0.45, color: "#8f8a7d", estimated: true },
     { group: "Living",  name: "Coffee table",     type: "desk",    size: [1.00, 0.55, 0.45], color: "#a8865f", estimated: true },
     { group: "Living",  name: "TV unit",          type: "box",     size: [1.50, 0.40, 0.50], color: "#5a5048", estimated: true },
     { group: "Dining and office", name: "Dining table (4 seats)", type: "desk", size: [1.20, 0.80, 0.75], color: "#a8865f", estimated: true },
