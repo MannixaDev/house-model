@@ -432,7 +432,7 @@ window.HOUSE = {
   // 10. Walk-through mode (first person).
   // ------------------------------------------------------------------
   walk: {
-    eyeHeight: 1.70,   // camera height above the floor
+    eyeHeight: 1.64,   // camera height above the floor: eyes of a 5 ft 9 in (1.75 m) person, about 11 cm below the top of the head
     radius:    0.20,   // half your body width, for bumping into walls and furniture
     maxStep:   0.25,   // highest step you walk up without noticing (stairs, thresholds)
     speed:     1.4,    // walking speed in m/s (hold Shift for double)
